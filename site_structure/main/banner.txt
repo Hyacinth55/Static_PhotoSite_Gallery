@@ -1,3 +1,9 @@
+Text that will appear on the privacy policy banner on the homepage.
+
+We use cookies to improve our website and make it easier for you to use. By continuing to use this site, you agree to our Privacy Policy.
+
+------------
+
 Текст, который будет отображаться на баннере политики конфиденциальности на главной странице. 
 
 Мы используем файлы cookie, чтобы улучшить работу сайта и сделать его удобнее. Продолжая использовать сайт, вы соглашаетесь с нашей Политикой конфиденциальности
