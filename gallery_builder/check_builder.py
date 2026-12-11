@@ -1,0 +1,93 @@
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from hashlib import sha256
+from html.parser import HTMLParser
+from urllib.parse import unquote, urlsplit
+from PIL import Image
+from builder import build
+
+class Links(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.urls=[]
+    def handle_starttag(self,tag,attrs):
+        for k,v in attrs:
+            if k in ('href','src') and v:
+                self.urls.append(v)
+
+def links_exist(root):
+    for p in root.rglob('*.html'):
+        parser=Links()
+        parser.feed(p.read_text(encoding='utf-8'))
+        for url in parser.urls:
+            bits=urlsplit(url)
+            if not bits.scheme and not bits.netloc and bits.path:
+                assert (p.parent/unquote(bits.path)).exists(), (p,url)
+
+def snapshot(root):
+    return {f.relative_to(root).as_posix():sha256(f.read_bytes()).hexdigest()
+            for f in root.rglob('*') if f.is_file()}
+
+def oldpage(root, rel, html):
+    p=root/rel
+    p.parent.mkdir(parents=True,exist_ok=True)
+    p.write_text(html,encoding='utf-8')
+def denied(task):
+    try: task()
+    except ValueError: pass
+    else: raise AssertionError('Expected clear rejection')
+
+with TemporaryDirectory() as td:
+    base=Path(td).resolve()
+    src=base/'Фото исходники'
+    src.mkdir()
+    folder=src/'Города'/'Берлин и окрестности'
+    folder.mkdir(parents=True)
+    for i in range(31):
+        Image.new('RGB',(90,70),(20,120,i)).save(folder/f'img {i:02}.jpg')
+    Image.new('RGBA',(100,55),(2,30,10,90)).save(folder/'img 00.png')
+    Image.new('RGB',(32,50)).save(src/'Портрет.webp')
+    original=snapshot(src)
+    new=base/'Новый сайт'
+    assert build('new',src,new,'slate','Сайт & фото','Первый абзац\n\nФото <без тега>')==4
+    links_exist(new)
+    assert 'Фото &lt;без тега&gt;' in (new/'index.html').read_text(encoding='utf-8')
+    assert (new/'Города'/'Берлин и окрестности'/'_page_2.html').exists()
+    assert len(list((new/'photos').rglob('*.webp')))==33
+    assert snapshot(src)==original
+    denied(lambda:build('new',src,new,'slate','Test'))
+    denied(lambda:build('new',src,src/'inside','slate','Test'))
+
+    old=base/'Старый сайт'
+    nav='<nav class="site-menu"><ul class="menu"><li><a href="{base}Города/index.html">Города</a><ul><li><a href="{base}Города/Берлин/index.html">Берлин</a></li></ul></li></ul></nav>'
+    template='<html lang="ru"><head><title>Старое &amp; важное</title></head><body><header><h1>Старое &amp; важное</h1></header><aside class="sidebar">{nav}</aside><main class="content">{content}</main><footer><a href="{base}privacy.html">Политика</a></footer></body></html>'
+    def oldhtml(rel, prefix, content):
+        oldpage(old,rel,template.format(nav=nav.format(base=prefix),base=prefix,content=content))
+    oldhtml('index.html','','<p>Оригинальный текст &amp; пунктуация</p>')
+    oldhtml('Города/index.html','../','<a href="Берлин/index.html">Смотреть</a>')
+    oldhtml('Города/Берлин/index.html','../../','<div class="gallery"><a href="../../photos/Города/Берлин/a.webp"><img src="../../thumbs/Города/Берлин/a.webp" alt="Исходная подпись"></a></div><a href="page_2.html">Дальше</a>')
+    oldhtml('Города/Берлин/page_2.html','../../','<p>Вторая страница</p>')
+    oldhtml('privacy.html','','<p>Текст политики</p>')
+    for p in [old/'photos'/'Города'/'Берлин'/'a.webp',old/'thumbs'/'Города'/'Берлин'/'a.webp']:
+        p.parent.mkdir(parents=True); Image.new('RGB',(9,9)).save(p)
+    before=snapshot(old)
+    themed=base/'Копия сайта'
+    assert build('restyle',old,themed,'olive')==5
+    links_exist(themed)
+    assert snapshot(old)==before
+    copied=snapshot(themed)
+    assert set(before) <= set(copied)
+    assert all(copied[k]==v for k,v in before.items() if not k.endswith('.html'))
+    home=(themed/'index.html').read_text(encoding='utf-8')
+    assert 'Оригинальный текст &amp; пунктуация' in home and 'data-gallery-theme="olive"' in home and 'gallery-section-grid' in home
+    album=(themed/'Города'/'Берлин'/'index.html').read_text(encoding='utf-8')
+    assert 'alt="Исходная подпись"' in album and 'href="page_2.html"' in album and 'gallery-breadcrumb' in album
+    assert 'Текст политики' in (themed/'privacy.html').read_text(encoding='utf-8')
+    denied(lambda:build('restyle',themed,base/'Повторная сборка','slate'))
+    assert not (base/'Повторная сборка').exists()
+    bad=base/'Bad'
+    bad.mkdir()
+    (bad/'broken.jpg').write_bytes(b'broken')
+    denied(lambda:build('new',bad,base/'Не создаётся','slate','Test'))
+    assert not (base/'Не создаётся').exists()
+print('PASS: new gallery, both themes, nested/Unicode links, pagination, exact legacy text/photos/URLs, no overwrite or partial export.')

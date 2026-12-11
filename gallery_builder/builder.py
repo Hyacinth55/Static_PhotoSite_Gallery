@@ -1,0 +1,385 @@
+"""Local builder for new photo sites and existing gallery exports."""
+from __future__ import annotations
+
+import html
+import os
+import posixpath
+import re
+import shutil
+import stat
+import tempfile
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote, unquote, urlsplit
+
+ASSETS = Path(__file__).with_name("assets")
+THEMES = {"slate": "Сланец", "olive": "Олива"}
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+MARK = "gallery-builder-design"
+ASSET_DIR = "_gallery_design"
+
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def plain_tree(folder):
+    """Do not follow symlinks or Windows junctions when copying or importing."""
+    folders = [folder]
+    while folders:
+        here = folders.pop()
+        with os.scandir(here) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & REPARSE:
+                    raise ValueError(f"В исходной папке есть ссылка: {entry.path}. Выбери копию без ссылок.")
+                if stat.S_ISDIR(info.st_mode):
+                    folders.append(Path(entry.path))
+                elif not stat.S_ISREG(info.st_mode):
+                    raise ValueError(f"Необычный тип файла: {entry.path}")
+
+
+def check_paths(source, target):
+    if not Path(source).expanduser().is_absolute() or not Path(target).expanduser().is_absolute():
+        raise ValueError("Укажи полные пути к исходной и новой папкам.")
+    source = Path(source).expanduser().resolve(strict=True)
+    target = Path(target).expanduser().resolve(strict=False)
+    if not source.is_dir():
+        raise ValueError("Выбери исходную папку, а не файл.")
+    if source == target or source in target.parents:
+        raise ValueError("Для результата выбери новую папку вне исходной.")
+    if target.exists():
+        raise ValueError(f"Папка результата уже существует: {target}. Укажи новое имя.")
+    if not target.parent.is_dir():
+        raise ValueError("Родительская папка для результата не существует.")
+    plain_tree(source)
+    return source, target
+
+
+def relative_link(page, target):
+    return quote(posixpath.relpath(target.as_posix(), page.parent.as_posix()), safe="/")
+
+
+def local_target(page, href):
+    try:
+        parts = urlsplit(href)
+    except ValueError:
+        return None
+    if parts.scheme or parts.netloc or not parts.path:
+        return None
+    raw = unquote(parts.path)
+    if "\\" in raw:
+        return None
+    value = posixpath.normpath(raw.lstrip("/") if raw.startswith("/") else
+                             posixpath.join(page.parent.as_posix(), raw))
+    if value == ".." or value.startswith("../"):
+        return None
+    if raw.endswith("/"):
+        value = posixpath.join(value, "index.html")
+    return PurePosixPath(value)
+
+
+def install_assets(root, include_js=False):
+    assets = root / ASSET_DIR
+    if assets.exists():
+        raise ValueError(f"Название папки {ASSET_DIR} уже занято в исходном сайте.")
+    assets.mkdir()
+    shutil.copyfile(ASSETS / "gallery.css", assets / "gallery.css")
+    if include_js:
+        shutil.copyfile(ASSETS / "photos.js", assets / "photos.js")
+
+
+def sorted_paths(root):
+    return sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix().casefold())
+
+
+def photo_files(root):
+    if not root.is_dir():
+        return []
+    return [p for p in sorted_paths(root) if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES]
+
+
+def page_path(folder):
+    return folder / "index.html"
+
+
+def breadcrumb(page, names):
+    if page == PurePosixPath("index.html"):
+        return ""
+    ancestors = [p for p in reversed(page.parent.parents) if p != PurePosixPath(".")]
+    parts = ['<a href="' + relative_link(page, PurePosixPath("index.html")) + '">Главная</a>']
+    for p in ancestors:
+        target = page_path(p)
+        if target in names:
+            parts.extend(("<span aria-hidden=\"true\">/</span>", f'<a href="{relative_link(page, target)}">{esc(names[target])}</a>'))
+    if page_path(page.parent) in names:
+        parts.extend(("<span aria-hidden=\"true\">/</span>", '<span aria-current="page">' + esc(names[page_path(page.parent)]) + "</span>"))
+    return '<nav class="gallery-breadcrumb" aria-label="Путь к разделу">' + "".join(parts) + "</nav>"
+
+
+def nav_list(page, children, names, folder=PurePosixPath(".")):
+    links = []
+    for child in children.get(folder, []):
+        target = page_path(child)
+        current = ' aria-current="page"' if target == page else ""
+        links.append(f'<li><a href="{relative_link(page,target)}"{current}>{esc(names[target])}</a>'
+                     + nav_list(page, children, names, child) + "</li>")
+    return "<ul>" + "".join(links) + "</ul>" if links else ""
+
+
+def mobile_nav(nav):
+    if not nav:
+        return ""
+    return '<details class="gallery-mobile-nav"><summary>Разделы</summary><nav aria-label="Разделы">' + nav + "</nav></details>"
+
+
+def cards(page, folders, names, covers):
+    content = []
+    for folder in folders:
+        target = page_path(folder)
+        cover = covers.get(folder)
+        thumb = (f'<img src="{relative_link(page, cover)}" alt="" loading="lazy">' if cover else
+                 '<div class="gallery-cover-empty" aria-hidden="true"></div>')
+        content.append(f'<a href="{relative_link(page,target)}">{thumb}<span>{esc(names[target])}</span></a>')
+    if not content:
+        return ""
+    return '<section class="gallery-sections"><h2>Разделы</h2><div class="gallery-section-grid">' + "".join(content) + "</div></section>"
+
+
+class LegacyNav(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.active = False
+        self.anchor = None
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == "nav" and "site-menu" in (values.get("class") or "").split():
+            self.active = True
+        if self.active and tag == "a" and values.get("href"):
+            self.anchor = (values["href"], [])
+
+    def handle_data(self, data):
+        if self.anchor is not None:
+            self.anchor[1].append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.anchor is not None:
+            href, pieces = self.anchor
+            self.links.append((href, "".join(pieces).strip()))
+            self.anchor = None
+        if tag == "nav":
+            self.active = False
+
+
+def branch_map(folders):
+    children = {}
+    folder_set = set(folders)
+    for folder in folders:
+        parent = folder.parent
+        while parent != PurePosixPath(".") and parent not in folder_set:
+            parent = parent.parent
+        children.setdefault(parent, []).append(folder)
+    return children
+
+
+def choose_covers(root, images, folders):
+    for base in ("thumbs", "photos"):
+        files = images.get(base, [])
+        if files:
+            pairs = [(fp.relative_to(root / base).parts[:-1], PurePosixPath(fp.relative_to(root).as_posix())) for fp in files]
+            result = {}
+            for folder in folders:
+                exact = next((rel for parts, rel in pairs if parts == folder.parts), None)
+                deeper = next((rel for parts, rel in pairs if parts[:len(folder.parts)] == folder.parts), None)
+                if exact or deeper:
+                    result[folder] = exact or deeper
+            return result
+    return {}
+
+
+def restyle(source, root, theme):
+    home = source / "index.html"
+    if not home.is_file() or not (source / "photos").is_dir():
+        raise ValueError("В исходной папке нужны index.html и папка photos.")
+    home_text = home.read_text(encoding="utf-8-sig")
+    parser = LegacyNav()
+    parser.feed(home_text)
+    if MARK in home_text:
+        raise ValueError("Новый дизайн уже применён. Для другой палитры открой исходную папку.")
+    if not parser.links or not re.search(r'<main\b[^>]*\bcontent\b', home_text, re.I):
+        raise ValueError("Не нашёл меню и галерею старого генератора. Исходная папка не изменена.")
+    shutil.copytree(source, root, dirs_exist_ok=True)
+    install_assets(root)
+    names = {}
+    front = PurePosixPath("index.html")
+    for href, label in parser.links:
+        link = local_target(front, href)
+        if (link and link != front and link.name == "index.html"
+                and (root / link).is_file() and label):
+            names.setdefault(link, label)
+    folders = [page.parent for page in names]
+    children = branch_map(folders)
+    covers = choose_covers(root, {k: photo_files(root / k) for k in ("thumbs", "photos")}, folders)
+    converted = 0
+    for target in sorted_paths(root):
+        if not target.is_file() or target.suffix.lower() not in {".htm", ".html"}:
+            continue
+        page = PurePosixPath(target.relative_to(root).as_posix())
+        original = target.read_text(encoding="utf-8-sig")
+        if not re.search(r"</head\s*>", original, re.I):
+            raise ValueError(f"Не удалось найти <head> в {page}. Копия не создана.")
+        if MARK in original:
+            raise ValueError(f"В {page} уже применён новый дизайн. Выбери исходную папку старого сайта.")
+        styled = re.sub(r"<html\b", f'<html data-gallery-layout="legacy" data-gallery-theme="{theme}"', original, count=1, flags=re.I)
+        if styled == original:
+            raise ValueError(f"Не удалось обработать {page}. Копия не создана.")
+        stylesheet = relative_link(page, PurePosixPath(ASSET_DIR, "gallery.css"))
+        styled = re.sub(r"</head\s*>", lambda m: f'<link rel="stylesheet" id="{MARK}" href="{stylesheet}">\n' + m[0], styled, count=1, flags=re.I)
+        if "</header>" in styled.lower() and re.search(r'<nav\b[^>]*\bsite-menu\b', styled, re.I):
+            top_nav = mobile_nav(nav_list(page, children, names))
+            if top_nav:
+                styled = re.sub(r"</header\s*>", lambda m: m[0] + top_nav, styled, count=1, flags=re.I)
+        # Keep the original headings, text, photos, scripts, pagination and filenames.
+        main = re.compile(r'<main\b[^>]*\bcontent\b[^>]*>', re.I)
+        extra = breadcrumb(page,names) + cards(page, children.get(page.parent, []), names, covers)
+        if extra:
+            styled = main.sub(lambda m: m[0] + extra, styled, count=1)
+        if not children and "gallery-mobile-nav" not in styled:
+            styled = styled.replace('data-gallery-layout="legacy"', 'data-gallery-layout="legacy" data-keep-menu', 1)
+        target.write_text(styled, encoding="utf-8")
+        converted += 1
+    return converted
+
+
+@dataclass(frozen=True)
+class Photo:
+    thumb: PurePosixPath
+    full: PurePosixPath
+    label: str
+
+
+def convert_photo(source, root, relative):
+    from PIL import Image, ImageOps
+
+    # Keep the source extension in the generated stem to distinguish a.jpg and a.png.
+    output_name = relative.name + ".webp"
+    full = PurePosixPath("photos", relative.parent, output_name)
+    thumb = PurePosixPath("thumbs", relative.parent, output_name)
+    for dest in (full, thumb):
+        (root / dest).parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with Image.open(source) as raw:
+            image = ImageOps.exif_transpose(raw)
+            image = image.convert("RGBA" if ("A" in image.getbands() or "transparency" in image.info) else "RGB")
+            image.thumbnail((1800, 1800))
+            image.save(root / full, "WEBP", quality=86)
+            image.thumbnail((560, 560))
+            image.save(root / thumb, "WEBP", quality=80)
+    except (OSError, ValueError) as err:
+        raise ValueError(f"Не удалось обработать фото {relative}: {err}") from err
+    return Photo(thumb, full, relative.stem)
+
+
+def nav_pages(page, pages):
+    if len(pages) < 2:
+        return ""
+    parts = []
+    for n, other in enumerate(pages, 1):
+        parts.append(f'<span aria-current="page">{n}</span>' if other == page else
+                     f'<a href="{relative_link(page, other)}" aria-label="Страница {n}">{n}</a>')
+    return '<nav class="pagination" aria-label="Страницы альбома">' + "".join(parts) + "</nav>"
+
+
+def new_page(root, page, title, lead, heading, content, nav, crumbs, options, theme):
+    css = relative_link(page, PurePosixPath(ASSET_DIR, "gallery.css"))
+    js = relative_link(page, PurePosixPath(ASSET_DIR, "photos.js"))
+    home = relative_link(page, PurePosixPath("index.html"))
+    prefix = f"{esc(heading)} · " if heading else ""
+    section = f'<h2 class="page-heading">{esc(heading)}</h2>' if heading else lead
+    sidebar = ('<aside class="sidebar"><nav class="site-menu" aria-label="Разделы">' + nav + "</nav></aside>") if nav else ""
+    layout = "site-body" if nav else "site-single"
+    rendered = f"""<!doctype html>
+<html lang="ru" data-gallery-theme="{theme}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{prefix}{esc(title)}</title><link rel="stylesheet" href="{css}">
+<script defer src="{js}"></script></head>
+<body class="builder-page"><div class="shell">
+<header class="topbar"><div class="topbar-inner"><div class="brand"><h1><a class="site-title" href="{home}">{esc(title)}</a></h1></div></div></header>
+{mobile_nav(nav)}<section class="main-text">{section}</section>
+<div class="{layout}">{sidebar}<main class="content">{crumbs}{content}{options}</main></div>
+<footer>{esc(title)}</footer>
+</div><dialog aria-label="Фотография"><button type="button">Закрыть</button><img alt=""><p></p></dialog>
+</body></html>"""
+    dest = root / page
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(rendered, encoding="utf-8")
+
+
+def create_new(source, root, theme, title, description):
+    if not title.strip():
+        raise ValueError("Введи название сайта.")
+    pics = photo_files(source)
+    if not pics:
+        raise ValueError("В выбранной папке нет фотографий JPEG, PNG или WebP.")
+    reserved = {"photos", "thumbs", ASSET_DIR, "index.html"}
+    albums = {}
+    for src in pics:
+        relative = PurePosixPath(src.relative_to(source).as_posix())
+        if len(relative.parts) > 1 and relative.parts[0].casefold() in reserved:
+            raise ValueError(f"Имя раздела «{relative.parts[0]}» зарезервировано. Переименуй исходную папку.")
+        albums.setdefault(relative.parent, []).append(convert_photo(src, root, relative))
+        for folder in relative.parent.parents:
+            albums.setdefault(folder, [])
+    albums.setdefault(PurePosixPath("."), [])
+    folders = sorted((p for p in albums if p != PurePosixPath(".")), key=lambda p:p.as_posix().casefold())
+    def album_page(folder):
+        # Make separate paging files without colliding with nested album directories.
+        return page_path(folder)
+    names = {album_page(f): f.name for f in folders}
+    children = branch_map(folders)
+    all_albums = list(albums.items())
+    covers = {}
+    for folder in folders:
+        representative = next((pic for album, ls in all_albums if album == folder for pic in ls), None)
+        if representative is None:
+            representative = next((pic for album, ls in all_albums if album.parts[:len(folder.parts)] == folder.parts for pic in ls), None)
+        if representative:
+            covers[folder] = representative.thumb
+    intro = "".join("<p>" + esc(line.strip()) + "</p>" for line in description.splitlines() if line.strip())
+    count = 0
+    per_page = 30
+    for folder in [PurePosixPath("."), *folders]:
+        photos = albums[folder]
+        chunks = [photos[i:i+per_page] for i in range(0,len(photos),per_page)] or [[]]
+        pages = [album_page(folder)] + [folder / f"_page_{n}.html" for n in range(2,len(chunks)+1)]
+        for page, chunk in zip(pages,chunks):
+            grid = ""
+            if chunk:
+                links = "".join(f'<a href="{relative_link(page,p.full)}" data-full><img src="{relative_link(page,p.thumb)}" alt="{esc(p.label)}" loading="lazy"><span class="photo-label">{esc(p.label)}</span></a>' for p in chunk)
+                grid = '<div class="gallery">' + links + "</div>"
+            section_cards = cards(page,children.get(folder,[]),names,covers) if page == pages[0] else ""
+            new_page(root,page,title.strip(),intro,folder.name if folder != PurePosixPath(".") else "",
+                     section_cards + grid,nav_list(page,children,names),breadcrumb(page,names),nav_pages(page,pages),theme)
+            count += 1
+    install_assets(root, include_js=True)
+    return count
+
+
+def build(mode, source, target, theme="slate", title="", description=""):
+    if theme not in THEMES or mode not in {"new", "restyle"}:
+        raise ValueError("Выбери режим и одну из двух тем.")
+    source, target = check_paths(source, target)
+    # Write a complete result next to the destination; nothing partial appears at the final path.
+    with tempfile.TemporaryDirectory(prefix=".gallery-build-", dir=target.parent) as temp:
+        stage = Path(temp) / "site"
+        stage.mkdir()
+        count = (restyle(source,stage,theme) if mode == "restyle" else
+                 create_new(source,stage,theme,title,description))
+        if target.exists():
+            raise ValueError("Папка результата появилась во время сборки. Файлы не заменены.")
+        stage.rename(target)
+    return count
