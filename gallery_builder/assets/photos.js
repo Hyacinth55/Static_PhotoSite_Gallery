@@ -89,22 +89,23 @@ if (popup && typeof popup.showModal === "function") {
     opener?.focus({preventScroll: true});
     opener = null;
   });
-  stage.addEventListener("touchstart", event => {
-    gesture = event.touches.length === 1 && (window.visualViewport?.scale || 1) <= 1.02 ?
-      {x: event.touches[0].clientX, y: event.touches[0].clientY, id: event.touches[0].identifier} : null;
-  }, {passive: true});
-  stage.addEventListener("touchcancel", () => { gesture = null; }, {passive: true});
-  stage.addEventListener("touchend", event => {
+  stage.addEventListener("pointerdown", event => {
+    if (event.pointerType !== "touch") return;
+    if (!event.isPrimary || (window.visualViewport?.scale || 1) > 1.02) {
+      gesture = null;
+      return;
+    }
+    gesture = {x: event.clientX, y: event.clientY, id: event.pointerId};
+  });
+  stage.addEventListener("pointercancel", () => { gesture = null; });
+  stage.addEventListener("pointerup", event => {
     const start = gesture;
     gesture = null;
-    if (!start || event.touches.length || (window.visualViewport?.scale || 1) > 1.02) return;
-    const finger = Array.from(event.changedTouches).find(touch => touch.identifier === start.id);
-    if (!finger) return;
-    const dx = finger.clientX - start.x;
-    const dy = finger.clientY - start.y;
+    if (!start || event.pointerId !== start.id || (window.visualViewport?.scale || 1) > 1.02) return;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
     if (Math.abs(dx) >= 48 && Math.abs(dx) > 1.35 * Math.abs(dy)) {
-      if (event.cancelable) event.preventDefault();
       move(dx < 0 ? 1 : -1);
     }
-  }, {passive: false});
+  });
 }

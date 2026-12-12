@@ -175,17 +175,21 @@ def main():
         with ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=temp)) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
-            executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
-            options = {"executable_path": executable} if executable else ({"channel": "msedge"} if os.name == "nt" else {})
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch(**options)
-                # Same built folder, once opened directly and once over HTTP.
-                for root in ((temp / "slate" / "index.html").as_uri(),
-                             f"http://127.0.0.1:{server.server_port}/olive/index.html"):
-                    for touch in (False, True):
-                        visit(browser, root, touch)
-                browser.close()
-            server.shutdown()
+            try:
+                executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
+                options = {"executable_path": executable} if executable else ({"channel": "msedge"} if os.name == "nt" else {})
+                with sync_playwright() as pw:
+                    browser = pw.chromium.launch(**options)
+                    # Same built folder, once opened directly and once over HTTP.
+                    for root in ((temp / "slate" / "index.html").as_uri(),
+                                 f"http://127.0.0.1:{server.server_port}/olive/index.html"):
+                        for touch in (False, True):
+                            print("Checking", "local file" if root.startswith("file:") else "HTTP",
+                                  "touch" if touch else "keyboard and mouse", flush=True)
+                            visit(browser, root, touch)
+                    browser.close()
+            finally:
+                server.shutdown()
     print("PASS: visitor scenarios over file and HTTP, desktop and touch (including swipe).")
 
 
