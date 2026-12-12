@@ -85,6 +85,23 @@ with TemporaryDirectory() as td:
     assert 'Текст политики' in (themed/'privacy.html').read_text(encoding='utf-8')
     denied(lambda:build('restyle',themed,base/'Повторная сборка','slate'))
     assert not (base/'Повторная сборка').exists()
+    # Another legacy export has a section for the home gallery but no main.content.
+    legacy_home = template.format(nav=nav.format(base=''), base='', content='')
+    legacy_gallery = '<section class="main-text"><p>Текст главной</p></section><section class="main-gallery server-main-gallery"><a href="photos/Города/Берлин/a.webp"><img src="thumbs/Города/Берлин/a.webp" alt="Исходное фото"></a></section>'
+    oldpage(old, 'index.html', legacy_home.replace('<main class="content"></main>', legacy_gallery))
+    before = snapshot(old)
+    themed = base / 'Копия с секцией галереи'
+    assert build('restyle', old, themed, 'slate') == 5
+    links_exist(themed)
+    assert snapshot(old) == before
+    home = (themed / 'index.html').read_text(encoding='utf-8')
+    assert legacy_gallery.split('</section>', 1)[0] + '</section>' in home
+    assert home.index('gallery-section-grid') < home.index('<section class="main-gallery')
+    assert legacy_gallery.split('</section>', 1)[1] in home
+    oldpage(old, 'index.html', legacy_home.replace('<main class="content"></main>', '<section class="not-main-gallery"></section>'))
+    denied(lambda: build('restyle', old, base / 'Неподдерживаемая разметка', 'slate'))
+    assert not (base / 'Неподдерживаемая разметка').exists()
+
     bad=base/'Bad'
     bad.mkdir()
     (bad/'broken.jpg').write_bytes(b'broken')
