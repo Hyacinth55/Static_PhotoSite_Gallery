@@ -201,6 +201,13 @@ def choose_covers(root, images, folders):
     return {}
 
 
+LEGACY_CONTENT = re.compile(r'<main\b[^>]*\bcontent\b[^>]*>', re.I)
+LEGACY_HOME_GALLERY = re.compile(
+    r'''<section\b[^>]*\sclass\s*=\s*(?:"(?:[^"]*\s)?main-gallery(?:\s[^"]*)?"|'(?:[^']*\s)?main-gallery(?:\s[^']*)?')[^>]*>''',
+    re.I,
+)
+
+
 def restyle(source, root, theme):
     home = source / "index.html"
     if not home.is_file() or not (source / "photos").is_dir():
@@ -210,7 +217,7 @@ def restyle(source, root, theme):
     parser.feed(home_text)
     if MARK in home_text:
         raise ValueError("Новый дизайн уже применён. Для другой палитры открой исходную папку.")
-    if not parser.links or not re.search(r'<main\b[^>]*\bcontent\b', home_text, re.I):
+    if not parser.links or not (LEGACY_CONTENT.search(home_text) or LEGACY_HOME_GALLERY.search(home_text)):
         raise ValueError("Не нашёл меню и галерею старого генератора. Исходная папка не изменена.")
     shutil.copytree(source, root, dirs_exist_ok=True)
     install_assets(root)
@@ -244,10 +251,12 @@ def restyle(source, root, theme):
             if top_nav:
                 styled = re.sub(r"</header\s*>", lambda m: m[0] + top_nav, styled, count=1, flags=re.I)
         # Keep the original headings, text, photos, scripts, pagination and filenames.
-        main = re.compile(r'<main\b[^>]*\bcontent\b[^>]*>', re.I)
         extra = breadcrumb(page,names) + cards(page, children.get(page.parent, []), names, covers)
         if extra:
-            styled = main.sub(lambda m: m[0] + extra, styled, count=1)
+            if LEGACY_CONTENT.search(styled):
+                styled = LEGACY_CONTENT.sub(lambda m: m[0] + extra, styled, count=1)
+            elif page == front:
+                styled = LEGACY_HOME_GALLERY.sub(lambda m: extra + m[0], styled, count=1)
         if not children and "gallery-mobile-nav" not in styled:
             styled = styled.replace('data-gallery-layout="legacy"', 'data-gallery-layout="legacy" data-keep-menu', 1)
         target.write_text(styled, encoding="utf-8")
