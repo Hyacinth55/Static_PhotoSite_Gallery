@@ -66,9 +66,30 @@ if (popup && typeof popup.showModal === "function") {
     popup.showModal();
     closer.focus({preventScroll: true});
   });
-  previous.addEventListener("click", () => move(-1));
-  next.addEventListener("click", () => move(1));
-  closer.addEventListener("click", () => popup.close());
+  function bindControl(button, activate) {
+    // A rapid tap after a swipe can arrive without a compatibility click.
+    let tap = null;
+    button.addEventListener("touchstart", event => {
+      const touch = event.touches[0];
+      tap = event.touches.length === 1 ? {id: touch.identifier, x: touch.clientX, y: touch.clientY} : null;
+    }, {passive: true});
+    button.addEventListener("touchcancel", () => { tap = null; }, {passive: true});
+    button.addEventListener("touchend", event => {
+      const start = tap;
+      tap = null;
+      if (!start || event.touches.length || !event.cancelable) return;
+      const touch = Array.from(event.changedTouches).find(finger => finger.identifier === start.id);
+      if (!touch || Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > 12 ||
+          !button.contains(document.elementFromPoint(touch.clientX, touch.clientY))) return;
+      event.preventDefault();
+      activate();
+    }, {passive: false});
+    button.addEventListener("click", activate);
+  }
+
+  bindControl(previous, () => move(-1));
+  bindControl(next, () => move(1));
+  bindControl(closer, () => { if (popup.open) popup.close(); });
   popup.addEventListener("keydown", event => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const delta = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;

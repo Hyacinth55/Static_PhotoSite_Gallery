@@ -116,6 +116,10 @@ def visit(browser, base_url, touch):
         page.keyboard.press("ArrowLeft")
     expect(number).to_have_text("2 из 30")
     if touch:
+        click(next_button)
+        expect(number).to_have_text("3 из 30")
+        click(prev_button)
+        expect(number).to_have_text("2 из 30")
         click(close)
     else:
         click(prev_button)

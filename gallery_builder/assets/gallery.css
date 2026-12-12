@@ -245,7 +245,7 @@ html[data-gallery-layout="legacy"] #cookie-consent-banner .cookie-footer-links a
 }
 .builder-page dialog[data-photo-viewer] button {
   min-width:44px;min-height:44px;margin:0;padding:0;border:1px solid var(--line);
-  font:500 1.9rem/1 system-ui,sans-serif;
+  font:500 1.9rem/1 system-ui,sans-serif; touch-action:manipulation;
 }
 .builder-page dialog[data-photo-viewer] button[hidden] {display:none}
 .builder-page dialog[data-photo-viewer] button[aria-disabled=true] {opacity:.46;cursor:default}
