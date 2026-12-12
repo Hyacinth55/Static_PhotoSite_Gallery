@@ -117,7 +117,7 @@ with TemporaryDirectory(prefix="gallery-ui-") as tmp:
     assert app_view.percent.get() == "100 %"
     assert any(p.step == "photos" and 0 < p.done < photos for p in recorded)
     app_view.open_button.invoke()
-    assert opened_urls == [(built / "index.html").as_uri()]
+    assert opened_urls == [(built / "index.html").resolve().as_uri()], opened_urls
     assert len(list((built / "photos").rglob("*.webp"))) == photos
     assert "Сохраняемый текст." in (built / "index.html").read_text(encoding="utf-8")
     assert snapshot(source) == source_before
