@@ -87,6 +87,8 @@ def install_assets(root, include_js=False):
         raise ValueError(f"Название папки {ASSET_DIR} уже занято в исходном сайте.")
     assets.mkdir()
     shutil.copyfile(ASSETS / "gallery.css", assets / "gallery.css")
+    if not include_js:
+        shutil.copyfile(ASSETS / "legacy-nav.js", assets / "legacy-nav.js")
     if include_js:
         shutil.copyfile(ASSETS / "photos.js", assets / "photos.js")
 
@@ -208,6 +210,50 @@ LEGACY_HOME_GALLERY = re.compile(
 )
 
 
+LEGACY_INTRO = re.compile(
+    r"""<section\b[^>]*\bclass\s*=\s*(?:"(?:[^"]*\s)?main-text(?:\s[^"]*)?"|'(?:[^']*\s)?main-text(?:\s[^']*)?')[^>]*>.*?</section\s*>""",
+    re.I | re.S,
+)
+LEGACY_ALBUM_GALLERY = re.compile(
+    r"""<div\b[^>]*\bclass\s*=\s*(?:"(?:[^"]*\s)?gallery(?:\s[^"]*)?"|'(?:[^']*\s)?gallery(?:\s[^']*)?')[^>]*>""",
+    re.I,
+)
+
+
+def legacy_navigation(page, children, names, extras):
+    def item(target, overview=False):
+        active = ' aria-current="page"' if target == page else ""
+        name = esc(names[target])
+        wording = "Открыть раздел" if overview else name
+        label = f' aria-label="Открыть раздел «{name}»"' if overview else ""
+        return f'<a href="{relative_link(page, target)}"{active}{label}>{wording}</a>'
+
+    rows = []
+    for folder in children.get(PurePosixPath("."), []):
+        target = page_path(folder)
+        descendants = nav_list(page, children, names, folder)
+        if descendants:
+            descendants = descendants.replace("<ul>", "<ul><li>" + item(target, overview=True) + "</li>", 1)
+            label = esc(names[target])
+            rows.append(f'<li><details class="design-submenu"><summary>{label}</summary>'
+                        f'<div class="design-popover">{descendants}</div></details></li>')
+        else:
+            rows.append(f'<li>{item(target)}</li>')
+    for href, label, local in extras:
+        if local:
+            bits = urlsplit(href)
+            href = relative_link(page, local) + (("?" + bits.query) if bits.query else "") + (("#" + bits.fragment) if bits.fragment else "")
+        rows.append(f'<li><a href="{esc(href)}">{esc(label)}</a></li>')
+    if not rows:
+        return ""
+    content = '<ul class="design-menu">' + "".join(rows) + '</ul>'
+    return (
+        '<nav class="design-nav design-nav-wide" aria-label="Разделы">' + content + '</nav>'
+        '<details class="design-nav design-nav-small"><summary>Разделы</summary>'
+        '<nav aria-label="Разделы">' + content + '</nav></details>'
+    )
+
+
 def restyle(source, root, theme):
     home = source / "index.html"
     if not home.is_file() or not (source / "photos").is_dir():
@@ -222,12 +268,22 @@ def restyle(source, root, theme):
     shutil.copytree(source, root, dirs_exist_ok=True)
     install_assets(root)
     names = {}
+    extras = []
     front = PurePosixPath("index.html")
     for href, label in parser.links:
         link = local_target(front, href)
         if (link and link != front and link.name == "index.html"
                 and (root / link).is_file() and label):
             names.setdefault(link, label)
+        elif label:
+            try:
+                bits = urlsplit(href)
+            except ValueError:
+                continue
+            if (bits.scheme or bits.netloc or bits.path) and bits.scheme.lower() in {"", "http", "https", "mailto", "tel"}:
+                entry = (href, label, link)
+                if entry not in extras:
+                    extras.append(entry)
     folders = [page.parent for page in names]
     children = branch_map(folders)
     covers = choose_covers(root, {k: photo_files(root / k) for k in ("thumbs", "photos")}, folders)
@@ -246,19 +302,32 @@ def restyle(source, root, theme):
             raise ValueError(f"Не удалось обработать {page}. Копия не создана.")
         stylesheet = relative_link(page, PurePosixPath(ASSET_DIR, "gallery.css"))
         styled = re.sub(r"</head\s*>", lambda m: f'<link rel="stylesheet" id="{MARK}" href="{stylesheet}">\n' + m[0], styled, count=1, flags=re.I)
-        if "</header>" in styled.lower() and re.search(r'<nav\b[^>]*\bsite-menu\b', styled, re.I):
-            top_nav = mobile_nav(nav_list(page, children, names))
-            if top_nav:
-                styled = re.sub(r"</header\s*>", lambda m: m[0] + top_nav, styled, count=1, flags=re.I)
-        # Keep the original headings, text, photos, scripts, pagination and filenames.
-        extra = breadcrumb(page,names) + cards(page, children.get(page.parent, []), names, covers)
-        if extra:
-            if LEGACY_CONTENT.search(styled):
-                styled = LEGACY_CONTENT.sub(lambda m: m[0] + extra, styled, count=1)
-            elif page == front:
-                styled = LEGACY_HOME_GALLERY.sub(lambda m: extra + m[0], styled, count=1)
-        if not children and "gallery-mobile-nav" not in styled:
+        page_nav = LegacyNav()
+        page_nav.feed(original)
+        header = re.search(r"</header\s*>", styled, re.I)
+        nav = legacy_navigation(page, children, names, extras) if header and page_nav.links else ""
+        if nav:
+            nav_script = relative_link(page, PurePosixPath(ASSET_DIR, "legacy-nav.js"))
+            intro = LEGACY_INTRO.search(styled, header.end()) if page == front else None
+            insert_at = intro.end() if intro else header.end()
+            styled = styled[:insert_at] + "\n" + nav + "\n" + styled[insert_at:]
+            styled = styled.replace('data-gallery-layout="legacy"', 'data-gallery-layout="legacy" data-design-menu', 1)
+            styled = re.sub(r"</head\s*>", lambda m: f'<script src="{nav_script}" defer></script>\n' + m[0],
+                            styled, count=1, flags=re.I)
+        else:
             styled = styled.replace('data-gallery-layout="legacy"', 'data-gallery-layout="legacy" data-keep-menu', 1)
+        # The original intro, photo grid, scripts and links remain unchanged.
+        if page == front and LEGACY_HOME_GALLERY.search(styled):
+            styled = styled.replace('data-gallery-layout="legacy"', 'data-gallery-layout="legacy" data-design-home', 1)
+        else:
+            known_album = page_path(page.parent) in names
+            extra = (breadcrumb(page, names) if known_album else "")
+            if page == front or known_album:
+                extra += cards(page, children.get(page.parent, []), names, covers)
+            if extra and LEGACY_CONTENT.search(styled):
+                styled = LEGACY_CONTENT.sub(lambda m: m[0] + extra, styled, count=1)
+            elif extra and known_album:
+                styled = LEGACY_ALBUM_GALLERY.sub(lambda m: extra + m[0], styled, count=1)
         target.write_text(styled, encoding="utf-8")
         converted += 1
     return converted

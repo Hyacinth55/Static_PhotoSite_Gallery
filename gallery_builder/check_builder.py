@@ -96,7 +96,11 @@ with TemporaryDirectory() as td:
     assert snapshot(old) == before
     home = (themed / 'index.html').read_text(encoding='utf-8')
     assert legacy_gallery.split('</section>', 1)[0] + '</section>' in home
-    assert home.index('gallery-section-grid') < home.index('<section class="main-gallery')
+    assert 'gallery-section-grid' not in home
+    assert home.index('Текст главной') < home.index('class="design-nav design-nav-wide"') < home.index('<section class="main-gallery')
+    assert 'data-design-home' in home and 'data-design-menu' in home
+    assert 'summary>Города</summary>' in home and 'aria-label="Разделы"' in home
+    assert 'legacy-nav.js' in home
     assert legacy_gallery.split('</section>', 1)[1] in home
     oldpage(old, 'index.html', legacy_home.replace('<main class="content"></main>', '<section class="not-main-gallery"></section>'))
     denied(lambda: build('restyle', old, base / 'Неподдерживаемая разметка', 'slate'))
