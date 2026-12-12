@@ -555,7 +555,7 @@ def create_new(source, root, theme, title, description, report, logo, favicon):
         for page, chunk in zip(pages,chunks):
             grid = photo_grid(page, chunk)
             if page == home and grid:
-                grid = '<h2 class="gallery-label">Все фотографии в корне</h2>' + grid
+                grid = '<h2 class="gallery-label">Фотографии</h2>' + grid
             section_cards = cards(page,children.get(folder,[]),names,covers) if page == pages[0] else ""
             new_page(root,page,title.strip(),intro,folder.name if folder != PurePosixPath(".") else "",
                      (showcase if page == home else "") + section_cards + grid,
