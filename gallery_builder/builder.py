@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import html
+import json
+import random
 import os
 import posixpath
 import re
@@ -408,7 +410,7 @@ def install_branding(root, logo, favicon):
     refs = {}
     for kind, source, allowed, label in (
         ("logo", logo, {"PNG", "JPEG", "WEBP"}, "логотип"),
-        ("favicon", favicon, {"PNG", "ICO"}, "значок вкладки"),
+        ("favicon", favicon, {"PNG", "ICO", "JPEG"}, "значок вкладки"),
     ):
         if not source:
             continue
@@ -429,7 +431,7 @@ def install_branding(root, logo, favicon):
                     image.save(root / target, "PNG", optimize=True)
                 refs[kind] = target
         except (OSError, ValueError, Image.DecompressionBombError) as err:
-            formats = "PNG, JPEG или WebP" if kind == "logo" else "PNG или ICO"
+            formats = "PNG, JPEG или WebP" if kind == "logo" else "PNG, ICO или JPEG"
             raise ValueError(f"Не удалось прочитать {label} «{file.name}». Нужен файл {formats}.") from err
     return refs
 
@@ -437,6 +439,8 @@ def install_branding(root, logo, favicon):
 def new_page(root, page, title, lead, heading, content, nav, crumbs, options, theme, branding):
     css = relative_link(page, PurePosixPath(ASSET_DIR, "gallery.css"))
     js = relative_link(page, PurePosixPath(ASSET_DIR, "photos.js"))
+    data = (f'<script defer src="{relative_link(page, PurePosixPath(ASSET_DIR, "home-photos.js"))}"></script>'
+            if page == PurePosixPath("index.html") else "")
     home = relative_link(page, PurePosixPath("index.html"))
     logo = (f'<img class="site-logo" src="{relative_link(page, branding["logo"])}" alt="">'
             if branding.get("logo") else "")
@@ -450,17 +454,39 @@ def new_page(root, page, title, lead, heading, content, nav, crumbs, options, th
 <html lang="ru" data-gallery-theme="{theme}">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{prefix}{esc(title)}</title>{icon}<link rel="stylesheet" href="{css}">
-<script defer src="{js}"></script></head>
+{data}<script defer src="{js}"></script></head>
 <body class="builder-page"><div class="shell">
 <header class="topbar"><div class="topbar-inner"><div class="brand">{logo}<h1><a class="site-title" href="{home}">{esc(title)}</a></h1></div></div></header>
 {mobile_nav(nav)}<section class="main-text">{section}</section>
 <div class="{layout}">{sidebar}<main class="content">{crumbs}{content}{options}</main></div>
 <footer>{esc(title)}</footer>
-</div><dialog aria-label="Фотография"><button type="button">Закрыть</button><img alt=""><p></p></dialog>
+</div><dialog aria-label="Просмотр фотографий" data-photo-viewer>
+  <div class="viewer-toolbar"><output class="viewer-count" aria-live="polite"></output><button type="button" class="viewer-close" data-close autofocus aria-label="Закрыть просмотр">×</button></div>
+  <div class="viewer-frame">
+    <button type="button" class="viewer-prev" data-prev aria-label="Предыдущая фотография">‹</button>
+    <div class="viewer-stage"><img alt="" draggable="false"></div>
+    <button type="button" class="viewer-next" data-next aria-label="Следующая фотография">›</button>
+  </div>
+  <p class="viewer-caption"></p>
+</dialog>
 </body></html>"""
     dest = root / page
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(rendered, encoding="utf-8")
+
+
+def photo_grid(page, pictures, featured=False):
+    if not pictures:
+        return ""
+    links = []
+    for pic in pictures:
+        label = esc(pic.label)
+        note = "" if featured else f'<span class="photo-label">{label}</span>'
+        links.append(f'<a href="{relative_link(page, pic.full)}" data-full>'
+                     f'<img src="{relative_link(page, pic.thumb)}" alt="{label}" loading="lazy">{note}</a>')
+    attr = ' data-featured aria-label="Фотографии на главной"' if featured else ''
+    css = "gallery home-showcase" if featured else "gallery"
+    return f'<div class="{css}" data-photo-gallery{attr}>' + "".join(links) + "</div>"
 
 
 def create_new(source, root, theme, title, description, report, logo, favicon):
@@ -491,6 +517,25 @@ def create_new(source, root, theme, title, description, report, logo, favicon):
     names = {album_page(f): f.name for f in folders}
     children = branch_map(folders)
     all_albums = list(albums.items())
+    home = PurePosixPath("index.html")
+    all_photos = [pic for _, group in all_albums for pic in group]
+    home_data = [[relative_link(home, photo.full), relative_link(home, photo.thumb), photo.label]
+                 for photo in all_photos]
+    # A local script works when index.html is opened directly as well as over HTTP.
+    (root / ASSET_DIR / "home-photos.js").write_text(
+        "window.galleryHomePhotos = " + json.dumps(home_data, ensure_ascii=True) + ";\n",
+        encoding="utf-8")
+    showcase = photo_grid(home, random.sample(all_photos, min(4, len(all_photos))), featured=True)
+    root_folder = PurePosixPath(".")
+    visible = {folder: [] for folder in folders}
+    visible[root_folder] = albums[root_folder]
+    for folder, group in all_albums:
+        if folder == root_folder:
+            continue
+        visible[folder].extend(group)
+        for ancestor in folder.parents:
+            if ancestor != root_folder:
+                visible[ancestor].extend(group)
     covers = {}
     for folder in folders:
         representative = next((pic for album, ls in all_albums if album == folder for pic in ls), None)
@@ -501,20 +546,20 @@ def create_new(source, root, theme, title, description, report, logo, favicon):
     intro = "".join("<p>" + esc(line.strip()) + "</p>" for line in description.splitlines() if line.strip())
     count = 0
     per_page = 30
-    page_count = sum(max(1, (len(items) + per_page - 1) // per_page) for items in albums.values())
+    page_count = sum(max(1, (len(items) + per_page - 1) // per_page) for items in visible.values())
     report("pages", 0, page_count)
     for folder in [PurePosixPath("."), *folders]:
-        photos = albums[folder]
+        photos = visible[folder]
         chunks = [photos[i:i+per_page] for i in range(0,len(photos),per_page)] or [[]]
         pages = [album_page(folder)] + [folder / f"_page_{n}.html" for n in range(2,len(chunks)+1)]
         for page, chunk in zip(pages,chunks):
-            grid = ""
-            if chunk:
-                links = "".join(f'<a href="{relative_link(page,p.full)}" data-full><img src="{relative_link(page,p.thumb)}" alt="{esc(p.label)}" loading="lazy"><span class="photo-label">{esc(p.label)}</span></a>' for p in chunk)
-                grid = '<div class="gallery">' + links + "</div>"
+            grid = photo_grid(page, chunk)
+            if page == home and grid:
+                grid = '<h2 class="gallery-label">Все фотографии в корне</h2>' + grid
             section_cards = cards(page,children.get(folder,[]),names,covers) if page == pages[0] else ""
             new_page(root,page,title.strip(),intro,folder.name if folder != PurePosixPath(".") else "",
-                     section_cards + grid,nav_list(page,children,names),breadcrumb(page,names),nav_pages(page,pages),theme,branding)
+                     (showcase if page == home else "") + section_cards + grid,
+                     nav_list(page,children,names),breadcrumb(page,names),nav_pages(page,pages),theme,branding)
             count += 1
             report("pages", count, page_count, page.as_posix())
     return count

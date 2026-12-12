@@ -49,7 +49,7 @@ with TemporaryDirectory() as td:
     Image.new('RGB',(32,50)).save(src/'Портрет.webp')
     original=snapshot(src)
     new=base/'Новый сайт'
-    assert build('new',src,new,'slate','Сайт & фото','Первый абзац\n\nФото <без тега>')==4
+    assert build('new',src,new,'slate','Сайт & фото','Первый абзац\n\nФото <без тега>')==5
     links_exist(new)
     assert 'Фото &lt;без тега&gt;' in (new/'index.html').read_text(encoding='utf-8')
     assert (new/'Города'/'Берлин и окрестности'/'_page_2.html').exists()
@@ -61,7 +61,7 @@ with TemporaryDirectory() as td:
     Image.new('RGBA',(700,400),(40,62,90,120)).save(brand)
     Image.new('RGBA',(64,64),(40,62,90,255)).save(favicon, sizes=[(16,16),(32,32),(64,64)])
     branded = base / 'Фирменный сайт'
-    assert build('new',src,branded,'olive','Сайт',logo=brand, favicon=favicon)==4
+    assert build('new',src,branded,'olive','Сайт',logo=brand, favicon=favicon)==5
     links_exist(branded)
     home = (branded/'index.html').read_text(encoding='utf-8')
     nested = (branded/'Города'/'Берлин и окрестности'/'index.html').read_text(encoding='utf-8')

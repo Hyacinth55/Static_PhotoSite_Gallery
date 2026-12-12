@@ -113,7 +113,7 @@ class GalleryWindow:
         self.brand_fields.extend(self.brand_field(branding, 0, "Логотип сайта", self.logo,
                                                    "*.png *.jpg *.jpeg *.webp"))
         self.brand_fields.extend(self.brand_field(branding, 1, "Значок вкладки (favicon)", self.favicon,
-                                                   "*.png *.ico"))
+                                                   "*.png *.ico *.jpg *.jpeg"))
         palettes = ttk.Frame(form, style="Card.TFrame")
         palettes.grid(row=5, sticky="ew", pady=(8, 0))
         ttk.Label(palettes, text="Палитра", style="Field.TLabel").pack(side="left", padx=(0, 12))

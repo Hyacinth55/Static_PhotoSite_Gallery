@@ -1,0 +1,5 @@
+# The desktop constructor itself only needs Pillow (Tkinter comes with Python).
+Pillow>=11.3.0; python_version >= "3.9"
+Pillow>=10.4.0; python_version == "3.8"
+# Compatibility for the original scripts on older Python.
+Pillow>=9.0; python_version < "3.8"
