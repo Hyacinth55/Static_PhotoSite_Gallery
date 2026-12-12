@@ -25,9 +25,12 @@ def esc(value):
     return html.escape(str(value), quote=True)
 
 
-def plain_tree(folder):
+def plain_tree(folder, report):
     """Do not follow symlinks or Windows junctions when copying or importing."""
     folders = [folder]
+    checked = 0
+    files = 0
+    size = 0
     while folders:
         here = folders.pop()
         with os.scandir(here) as entries:
@@ -35,13 +38,20 @@ def plain_tree(folder):
                 info = entry.stat(follow_symlinks=False)
                 if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & REPARSE:
                     raise ValueError(f"В исходной папке есть ссылка: {entry.path}. Выбери копию без ссылок.")
+                checked += 1
+                if checked % 64 == 0:
+                    report("inspect", checked)
                 if stat.S_ISDIR(info.st_mode):
                     folders.append(Path(entry.path))
-                elif not stat.S_ISREG(info.st_mode):
+                elif stat.S_ISREG(info.st_mode):
+                    files += 1
+                    size += info.st_size
+                else:
                     raise ValueError(f"Необычный тип файла: {entry.path}")
+    return files, size
 
 
-def check_paths(source, target):
+def check_paths(source, target, report):
     if not Path(source).expanduser().is_absolute() or not Path(target).expanduser().is_absolute():
         raise ValueError("Укажи полные пути к исходной и новой папкам.")
     source = Path(source).expanduser().resolve(strict=True)
@@ -54,8 +64,7 @@ def check_paths(source, target):
         raise ValueError(f"Папка результата уже существует: {target}. Укажи новое имя.")
     if not target.parent.is_dir():
         raise ValueError("Родительская папка для результата не существует.")
-    plain_tree(source)
-    return source, target
+    return source, target, plain_tree(source, report)
 
 
 def relative_link(page, target):
@@ -254,7 +263,7 @@ def legacy_navigation(page, children, names, extras):
     )
 
 
-def restyle(source, root, theme):
+def restyle(source, root, theme, report, copy_summary):
     home = source / "index.html"
     if not home.is_file() or not (source / "photos").is_dir():
         raise ValueError("В исходной папке нужны index.html и папка photos.")
@@ -265,7 +274,26 @@ def restyle(source, root, theme):
         raise ValueError("Новый дизайн уже применён. Для другой палитры открой исходную папку.")
     if not parser.links or not (LEGACY_CONTENT.search(home_text) or LEGACY_HOME_GALLERY.search(home_text)):
         raise ValueError("Не нашёл меню и галерею старого генератора. Исходная папка не изменена.")
-    shutil.copytree(source, root, dirs_exist_ok=True)
+    files_total, bytes_total = copy_summary
+    files_done = bytes_done = 0
+    report("copy", 0, bytes_total, files_total=files_total)
+
+    def copy_file(src, dst):
+        nonlocal files_done, bytes_done
+        with open(src, "rb") as src_file, open(dst, "wb") as dst_file:
+            while True:
+                block = src_file.read(1024 * 1024)
+                if not block:
+                    break
+                dst_file.write(block)
+                bytes_done += len(block)
+                report("copy", bytes_done, bytes_total, Path(src).name, files_done, files_total)
+        shutil.copystat(src, dst)
+        files_done += 1
+        report("copy", bytes_done, bytes_total, Path(src).name, files_done, files_total)
+        return dst
+
+    shutil.copytree(source, root, dirs_exist_ok=True, copy_function=copy_file)
     install_assets(root)
     names = {}
     extras = []
@@ -287,10 +315,10 @@ def restyle(source, root, theme):
     folders = [page.parent for page in names]
     children = branch_map(folders)
     covers = choose_covers(root, {k: photo_files(root / k) for k in ("thumbs", "photos")}, folders)
+    pages = [p for p in sorted_paths(root) if p.is_file() and p.suffix.lower() in {".htm", ".html"}]
+    report("pages", 0, len(pages))
     converted = 0
-    for target in sorted_paths(root):
-        if not target.is_file() or target.suffix.lower() not in {".htm", ".html"}:
-            continue
+    for target in pages:
         page = PurePosixPath(target.relative_to(root).as_posix())
         original = target.read_text(encoding="utf-8-sig")
         if not re.search(r"</head\s*>", original, re.I):
@@ -330,6 +358,7 @@ def restyle(source, root, theme):
                 styled = LEGACY_ALBUM_GALLERY.sub(lambda m: extra + m[0], styled, count=1)
         target.write_text(styled, encoding="utf-8")
         converted += 1
+        report("pages", converted, len(pages), page.as_posix())
     return converted
 
 
@@ -397,7 +426,7 @@ def new_page(root, page, title, lead, heading, content, nav, crumbs, options, th
     dest.write_text(rendered, encoding="utf-8")
 
 
-def create_new(source, root, theme, title, description):
+def create_new(source, root, theme, title, description, report):
     if not title.strip():
         raise ValueError("Введи название сайта.")
     pics = photo_files(source)
@@ -405,11 +434,14 @@ def create_new(source, root, theme, title, description):
         raise ValueError("В выбранной папке нет фотографий JPEG, PNG или WebP.")
     reserved = {"photos", "thumbs", ASSET_DIR, "index.html"}
     albums = {}
-    for src in pics:
+    report("photos", 0, len(pics))
+    for done, src in enumerate(pics, 1):
         relative = PurePosixPath(src.relative_to(source).as_posix())
         if len(relative.parts) > 1 and relative.parts[0].casefold() in reserved:
             raise ValueError(f"Имя раздела «{relative.parts[0]}» зарезервировано. Переименуй исходную папку.")
+        report("photos", done - 1, len(pics), src.name)
         albums.setdefault(relative.parent, []).append(convert_photo(src, root, relative))
+        report("photos", done, len(pics), src.name)
         for folder in relative.parent.parents:
             albums.setdefault(folder, [])
     albums.setdefault(PurePosixPath("."), [])
@@ -430,6 +462,8 @@ def create_new(source, root, theme, title, description):
     intro = "".join("<p>" + esc(line.strip()) + "</p>" for line in description.splitlines() if line.strip())
     count = 0
     per_page = 30
+    page_count = sum(max(1, (len(items) + per_page - 1) // per_page) for items in albums.values())
+    report("pages", 0, page_count)
     for folder in [PurePosixPath("."), *folders]:
         photos = albums[folder]
         chunks = [photos[i:i+per_page] for i in range(0,len(photos),per_page)] or [[]]
@@ -443,21 +477,46 @@ def create_new(source, root, theme, title, description):
             new_page(root,page,title.strip(),intro,folder.name if folder != PurePosixPath(".") else "",
                      section_cards + grid,nav_list(page,children,names),breadcrumb(page,names),nav_pages(page,pages),theme)
             count += 1
+            report("pages", count, page_count, page.as_posix())
     install_assets(root, include_js=True)
     return count
 
 
-def build(mode, source, target, theme="slate", title="", description=""):
+class BuildCancelled(Exception):
+    """The user stopped before the result was moved into place."""
+
+
+@dataclass(frozen=True)
+class BuildProgress:
+    step: str
+    done: int = 0
+    total: int | None = None
+    detail: str = ""
+    files_done: int = 0
+    files_total: int = 0
+
+
+def build(mode, source, target, theme="slate", title="", description="", *,
+          on_progress=None, is_cancelled=None):
     if theme not in THEMES or mode not in {"new", "restyle"}:
         raise ValueError("Выбери режим и одну из двух тем.")
-    source, target = check_paths(source, target)
+
+    def report(step, done=0, total=None, detail="", files_done=0, files_total=0):
+        if is_cancelled and is_cancelled():
+            raise BuildCancelled()
+        if on_progress:
+            on_progress(BuildProgress(step, done, total, detail, files_done, files_total))
+
+    report("inspect")
+    source, target, copy_summary = check_paths(source, target, report)
     # Write a complete result next to the destination; nothing partial appears at the final path.
     with tempfile.TemporaryDirectory(prefix=".gallery-build-", dir=target.parent) as temp:
         stage = Path(temp) / "site"
         stage.mkdir()
-        count = (restyle(source,stage,theme) if mode == "restyle" else
-                 create_new(source,stage,theme,title,description))
+        count = (restyle(source, stage, theme, report, copy_summary) if mode == "restyle" else
+                 create_new(source, stage, theme, title, description, report))
         if target.exists():
             raise ValueError("Папка результата появилась во время сборки. Файлы не заменены.")
+        report("finish")
         stage.rename(target)
     return count

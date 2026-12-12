@@ -4,7 +4,7 @@ from hashlib import sha256
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 from PIL import Image
-from builder import build
+from builder import BuildCancelled, build
 
 class Links(HTMLParser):
     def __init__(self):
@@ -111,4 +111,35 @@ with TemporaryDirectory() as td:
     (bad/'broken.jpg').write_bytes(b'broken')
     denied(lambda:build('new',bad,base/'Не создаётся','slate','Test'))
     assert not (base/'Не создаётся').exists()
+
+    # Bytes are reported as they are written, not as placeholder time estimates.
+    oldhtml('index.html', '', '<p>Оригинальный текст</p>')
+    block = old / 'photos' / 'large.webp'
+    block.write_bytes(bytes(1024 * 1024 * 3 + 157))
+    source_bytes = sum(p.stat().st_size for p in old.rglob('*') if p.is_file())
+    progress = []
+    output = base / 'С прогрессом'
+    assert build('restyle', old, output, on_progress=progress.append) == 5
+    copying = [event for event in progress if event.step == 'copy']
+    assert copying[0].done == 0 and copying[-1].done == source_bytes == copying[-1].total
+    assert copying[-1].files_done == copying[-1].files_total
+    large_steps = [event.done for event in copying if event.detail == block.name]
+    assert len(set(large_steps)) >= 4
+    assert [event.done for event in copying] == sorted(event.done for event in copying)
+    pages = [event for event in progress if event.step == 'pages']
+    assert [event.done for event in pages] == list(range(6))
+    assert progress[-1].step == 'finish'
+    stopped = base / 'Отмена копирования'
+    tick = []
+    def cancel_during_copy(event):
+        if event.step == 'copy' and event.detail == block.name:
+            tick.append(event)
+    try:
+        build('restyle', old, stopped, on_progress=cancel_during_copy, is_cancelled=lambda: bool(tick))
+    except BuildCancelled:
+        pass
+    else:
+        raise AssertionError('Expected cancelled copy')
+    assert not stopped.exists() and not list(base.glob('.gallery-build-*'))
+
 print('PASS: new gallery, both themes, nested/Unicode links, pagination, exact legacy text/photos/URLs, no overwrite or partial export.')
