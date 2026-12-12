@@ -161,6 +161,45 @@ def visit(browser, base_url, touch):
     ctx.close()
 
 
+
+def make_legacy_footer_fixture(temp):
+    source = temp / "legacy"
+    (source / "photos").mkdir(parents=True)
+    (source / "album").mkdir()
+    (source / "album/index.html").write_text("<html><head><title>Album</title></head><body></body></html>", encoding="utf-8")
+    (source / "privacy.html").write_text("<html><head><title>Политика</title></head><body>Текст политики</body></html>", encoding="utf-8")
+    legacy = """<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>.container {background:white;box-shadow:0 0 8px #1113}
+    .footer-privacy-link {color:#5b3a29!important}</style></head>
+    <body><div class="container"><header><nav class="site-menu"><a href="album/index.html">Альбом</a></nav></header>
+    <section class="main-gallery"></section></div>
+    <footer><div class="container"><div><a class="footer-privacy-link" style="color:#5b3a29" href="privacy.html">Политика конфиденциальности</a></div></div></footer>
+    </body></html>"""
+    (source / "index.html").write_text(legacy, encoding="utf-8")
+    for theme in ("slate", "olive"):
+        build("restyle", source, temp / f"legacy-{theme}", theme)
+
+
+def check_legacy_footer(browser, temp):
+    for theme, color in (("slate", "rgb(40, 76, 114)"), ("olive", "rgb(70, 89, 54)")):
+        folder = temp / f"legacy-{theme}"
+        for touch, width in ((False, 1360), (True, 390)):
+            page = browser.new_page(viewport={"width": width, "height": 780},
+                                    has_touch=touch, is_mobile=touch)
+            page.goto((folder / "index.html").as_uri())
+            box = page.locator("footer > .container")
+            link = box.get_by_role("link", name="Политика конфиденциальности")
+            expect(box).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+            expect(box).to_have_css("box-shadow", "none")
+            expect(link).to_have_css("color", color)
+            bounded(page, box)
+            if touch:
+                link.tap()
+            else:
+                link.click()
+            page.wait_for_url("**/privacy.html")
+            expect(page.locator("body")).to_have_text("Текст политики")
+            page.close()
+
 def main():
     with TemporaryDirectory(prefix="gallery-browser-") as raw:
         temp = Path(raw)
@@ -176,6 +215,7 @@ def main():
         Image.new("RGBA", (32, 32), (45, 80, 120, 200)).save(icon)
         for theme in ("slate", "olive"):
             build("new", source, temp / theme, theme, "Галерея", "Текст с главной.", logo=logo, favicon=icon)
+        make_legacy_footer_fixture(temp)
         with ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=temp)) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -191,6 +231,7 @@ def main():
                             print("Checking", "local file" if root.startswith("file:") else "HTTP",
                                   "touch" if touch else "keyboard and mouse", flush=True)
                             visit(browser, root, touch)
+                    check_legacy_footer(browser, temp)
                     browser.close()
             finally:
                 server.shutdown()

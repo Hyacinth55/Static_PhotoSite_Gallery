@@ -261,3 +261,14 @@ html[data-gallery-layout="legacy"] #cookie-consent-banner .cookie-footer-links a
   .builder-page .viewer-next {grid-column:2;grid-row:2;justify-self:end}
   .builder-page dialog[data-photo-viewer] img {max-height:calc(100dvh - 200px)}
 }
+
+/* The legacy footer is part of the page, not a separate white card. */
+html[data-gallery-layout="legacy"] footer > .container {
+  width:min(calc(100% - 32px),1120px);
+  max-width:none; margin:0 auto; padding:0;
+  background:transparent; box-shadow:none;
+}
+html[data-gallery-layout="legacy"] footer a.footer-privacy-link {
+  color:var(--accent)!important;
+  font-family:inherit!important;
+}
