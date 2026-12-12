@@ -1,9 +1,1 @@
-# Shared image processing, including the desktop constructor.
--r gallery_builder/requirements.txt
-
-# The original template-based generator and its progress display.
-Jinja2>=3.1.6
-tqdm>=4.67.3
-
-# Only needed to rebuild the original .exe tools.
-PyInstaller>=5.0
+Pillow>=10.4.0
