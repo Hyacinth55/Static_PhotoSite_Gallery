@@ -56,6 +56,8 @@ class GalleryWindow:
         self.source = tk.StringVar()
         self.output = tk.StringVar()
         self.title = tk.StringVar()
+        self.logo = tk.StringVar()
+        self.favicon = tk.StringVar()
         self.palette = tk.StringVar(value=THEMES["slate"])
         self.mode_hint = tk.StringVar()
         self.source_label = tk.StringVar()
@@ -104,6 +106,14 @@ class GalleryWindow:
                                    highlightcolor=ACCENT, padx=8, pady=4, undo=True,
                                    font="TkDefaultFont", foreground=INK)
         self.description.grid(row=1, column=1, sticky="ew")
+        branding = ttk.Frame(self.new_fields, style="Card.TFrame")
+        branding.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 1))
+        branding.columnconfigure((0, 1), weight=1, uniform="branding")
+        self.brand_fields = []
+        self.brand_fields.extend(self.brand_field(branding, 0, "Логотип сайта", self.logo,
+                                                   "*.png *.jpg *.jpeg *.webp"))
+        self.brand_fields.extend(self.brand_field(branding, 1, "Значок вкладки (favicon)", self.favicon,
+                                                   "*.png *.ico"))
         palettes = ttk.Frame(form, style="Card.TFrame")
         palettes.grid(row=5, sticky="ew", pady=(8, 0))
         ttk.Label(palettes, text="Палитра", style="Field.TLabel").pack(side="left", padx=(0, 12))
@@ -200,6 +210,24 @@ class GalleryWindow:
         button.grid(row=1, column=1, padx=(7, 0))
         return field, button
 
+    def brand_field(self, parent, column, label, variable, extensions):
+        group = ttk.Frame(parent, style="Card.TFrame")
+        group.grid(row=0, column=column, sticky="ew", padx=(0, 5) if column == 0 else (5, 0))
+        group.columnconfigure(0, weight=1)
+        ttk.Label(group, text=label, style="Field.TLabel").grid(row=0, column=0, columnspan=2,
+                                                              sticky="w", pady=(0, 3))
+        field = ttk.Entry(group, textvariable=variable, style="Form.TEntry", width=13)
+        field.grid(row=1, column=0, sticky="ew")
+        def choose():
+            path = filedialog.askopenfilename(parent=self.window, title=label,
+                                              filetypes=[("Поддерживаемые изображения", extensions)])
+            if path:
+                variable.set(path)
+                field.xview_moveto(1)
+        button = ttk.Button(group, text="Выбрать…", command=choose, style="Secondary.TButton")
+        button.grid(row=1, column=1, padx=(6, 0))
+        return field, button
+
     def choose_source(self):
         path = filedialog.askdirectory(title=self.source_label.get(), parent=self.window)
         if path:
@@ -232,7 +260,7 @@ class GalleryWindow:
         self.update_controls()
 
     def update_controls(self):
-        for widget in (*self.path_fields, *self.mode_buttons, *self.palette_buttons, self.title_field):
+        for widget in (*self.path_fields, *self.mode_buttons, *self.palette_buttons, *self.brand_fields, self.title_field):
             widget.configure(state="disabled" if self.pending else "normal")
         self.description.configure(state="disabled" if self.pending else "normal")
         self.run_button.configure(state="disabled" if self.pending else "normal")
@@ -306,6 +334,8 @@ class GalleryWindow:
                 focus.focus_set()
                 return
         description = self.description.get("1.0", "end-1c") if mode == "new" else ""
+        logo = self.logo.get().strip() if mode == "new" else None
+        favicon = self.favicon.get().strip() if mode == "new" else None
         theme = next(k for k, v in THEMES.items() if v == self.palette.get())
         self.last_site = None
         self.stop_requested.clear()
@@ -329,7 +359,7 @@ class GalleryWindow:
 
             try:
                 count = build(mode, source, output, theme, name, description,
-                              on_progress=report, is_cancelled=self.stop_requested.is_set)
+                              on_progress=report, is_cancelled=self.stop_requested.is_set, logo=logo, favicon=favicon)
             except BuildCancelled:
                 self.events.put(("cancelled", None))
             except Exception as error:

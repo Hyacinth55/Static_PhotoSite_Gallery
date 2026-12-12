@@ -54,6 +54,28 @@ with TemporaryDirectory() as td:
     assert 'Фото &lt;без тега&gt;' in (new/'index.html').read_text(encoding='utf-8')
     assert (new/'Города'/'Берлин и окрестности'/'_page_2.html').exists()
     assert len(list((new/'photos').rglob('*.webp')))==33
+
+    assert 'rel="icon"' not in (new / 'index.html').read_text(encoding='utf-8')
+    brand = base / 'Знак фирмы.png'
+    favicon = base / 'Фавикон.ico'
+    Image.new('RGBA',(700,400),(40,62,90,120)).save(brand)
+    Image.new('RGBA',(64,64),(40,62,90,255)).save(favicon, sizes=[(16,16),(32,32),(64,64)])
+    branded = base / 'Фирменный сайт'
+    assert build('new',src,branded,'olive','Сайт',logo=brand, favicon=favicon)==4
+    links_exist(branded)
+    home = (branded/'index.html').read_text(encoding='utf-8')
+    nested = (branded/'Города'/'Берлин и окрестности'/'index.html').read_text(encoding='utf-8')
+    assert '<img class="site-logo" src="_gallery_design/logo.png" alt="">' in home
+    assert '<link rel="icon" href="../../_gallery_design/favicon.ico">' in nested
+    assert (branded/'_gallery_design'/'favicon.ico').read_bytes() == favicon.read_bytes()
+    with Image.open(branded/'_gallery_design'/'logo.png') as logo_file:
+        assert logo_file.height <= 240 and logo_file.mode == 'RGBA'
+    broken_brand=base/'logo.svg'
+    broken_brand.write_text('<svg/>',encoding='utf-8')
+    denied(lambda:build('new',src,base/'Bad Logo','slate','Сайт',logo=broken_brand))
+    denied(lambda:build('new',src,base/'Bad Icon','slate','Сайт',favicon=broken_brand))
+    assert not (base/'Bad Logo').exists() and not (base/'Bad Icon').exists()
+
     assert snapshot(src)==original
     denied(lambda:build('new',src,new,'slate','Test'))
     denied(lambda:build('new',src,src/'inside','slate','Test'))

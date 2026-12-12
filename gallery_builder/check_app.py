@@ -98,6 +98,18 @@ with TemporaryDirectory(prefix="gallery-ui-") as tmp:
     assert app_view.output.get() == str(built)
     app_view.title.set("Проверка фото")
     app_view.description.insert("1.0", "Сохраняемый текст.")
+    logo = base / "Логотип.png"
+    icon = base / "Значок.png"
+    Image.new("RGBA", (90, 60), (45, 80, 120, 255)).save(logo)
+    Image.new("RGBA", (32, 32), (45, 80, 120, 200)).save(icon)
+    original_file_dialog = app.filedialog.askopenfilename
+    app.filedialog.askopenfilename = lambda **_: str(logo)
+    app_view.brand_fields[1].invoke()
+    app.filedialog.askopenfilename = lambda **_: str(icon)
+    app_view.brand_fields[3].invoke()
+    app.filedialog.askopenfilename = original_file_dialog
+    assert app_view.logo.get() == str(logo) and app_view.favicon.get() == str(icon)
+
     app_view.run_button.invoke()
     window.update_idletasks()
     assert app_view.pending and app_view.cancel_button.winfo_ismapped()
@@ -119,7 +131,9 @@ with TemporaryDirectory(prefix="gallery-ui-") as tmp:
     app_view.open_button.invoke()
     assert opened_urls == [(built / "index.html").resolve().as_uri()], opened_urls
     assert len(list((built / "photos").rglob("*.webp"))) == photos
-    assert "Сохраняемый текст." in (built / "index.html").read_text(encoding="utf-8")
+    built_text = (built / "index.html").read_text(encoding="utf-8")
+    assert "Сохраняемый текст." in built_text
+    assert '_gallery_design/logo.png' in built_text and '_gallery_design/favicon.png' in built_text
     assert snapshot(source) == source_before
 
     app_view.run_button.invoke()
@@ -144,6 +158,7 @@ with TemporaryDirectory(prefix="gallery-ui-") as tmp:
     app_view.mode_buttons[1].invoke()
     window.update()
     assert not app_view.new_fields.winfo_ismapped()
+    assert all(not field.winfo_ismapped() for field in app_view.brand_fields)
     restyled = base / "Копия сайта"
     app_view.source.set(str(legacy))
     app_view.output.set(str(restyled))

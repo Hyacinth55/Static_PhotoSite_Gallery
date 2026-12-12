@@ -215,3 +215,9 @@ html[data-gallery-layout="legacy"] #cookie-consent-banner .cookie-footer-links a
   html[data-gallery-layout="legacy"] #cookie-consent-banner {width:calc(100% - 24px)}
   html[data-gallery-layout="legacy"] #cookie-consent-banner .cc-card {padding:13px 15px}
 }
+
+/* Optional branding on newly created sites. */
+.builder-page .site-logo {
+  height:clamp(58px,8vw,82px); max-width:min(35vw,190px); width:auto; flex:none;
+}
+.builder-page .brand h1 {min-width:0; overflow-wrap:anywhere}

@@ -401,10 +401,47 @@ def nav_pages(page, pages):
     return '<nav class="pagination" aria-label="Страницы альбома">' + "".join(parts) + "</nav>"
 
 
-def new_page(root, page, title, lead, heading, content, nav, crumbs, options, theme):
+def install_branding(root, logo, favicon):
+    """Prepare optional assets next to the generated stylesheet."""
+    from PIL import Image, ImageOps
+
+    refs = {}
+    for kind, source, allowed, label in (
+        ("logo", logo, {"PNG", "JPEG", "WEBP"}, "логотип"),
+        ("favicon", favicon, {"PNG", "ICO"}, "значок вкладки"),
+    ):
+        if not source:
+            continue
+        file = Path(source).expanduser()
+        try:
+            with Image.open(file) as raw:
+                if raw.format not in allowed:
+                    raise ValueError(f"Недопустимый формат: {raw.format}.")
+                if kind == "favicon" and raw.format == "ICO":
+                    raw.load()  # Validate the file and retain its original icon sizes.
+                    target = PurePosixPath(ASSET_DIR, "favicon.ico")
+                    shutil.copyfile(file, root / target)
+                else:
+                    image = ImageOps.exif_transpose(raw).convert("RGBA")
+                    image.thumbnail((600, 240) if kind == "logo" else (128, 128),
+                                    getattr(Image, "Resampling", Image).LANCZOS)
+                    target = PurePosixPath(ASSET_DIR, kind + ".png")
+                    image.save(root / target, "PNG", optimize=True)
+                refs[kind] = target
+        except (OSError, ValueError, Image.DecompressionBombError) as err:
+            formats = "PNG, JPEG или WebP" if kind == "logo" else "PNG или ICO"
+            raise ValueError(f"Не удалось прочитать {label} «{file.name}». Нужен файл {formats}.") from err
+    return refs
+
+
+def new_page(root, page, title, lead, heading, content, nav, crumbs, options, theme, branding):
     css = relative_link(page, PurePosixPath(ASSET_DIR, "gallery.css"))
     js = relative_link(page, PurePosixPath(ASSET_DIR, "photos.js"))
     home = relative_link(page, PurePosixPath("index.html"))
+    logo = (f'<img class="site-logo" src="{relative_link(page, branding["logo"])}" alt="">'
+            if branding.get("logo") else "")
+    icon = (f'<link rel="icon" href="{relative_link(page, branding["favicon"])}">'
+            if branding.get("favicon") else "")
     prefix = f"{esc(heading)} · " if heading else ""
     section = f'<h2 class="page-heading">{esc(heading)}</h2>' if heading else lead
     sidebar = ('<aside class="sidebar"><nav class="site-menu" aria-label="Разделы">' + nav + "</nav></aside>") if nav else ""
@@ -412,10 +449,10 @@ def new_page(root, page, title, lead, heading, content, nav, crumbs, options, th
     rendered = f"""<!doctype html>
 <html lang="ru" data-gallery-theme="{theme}">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{prefix}{esc(title)}</title><link rel="stylesheet" href="{css}">
+<title>{prefix}{esc(title)}</title>{icon}<link rel="stylesheet" href="{css}">
 <script defer src="{js}"></script></head>
 <body class="builder-page"><div class="shell">
-<header class="topbar"><div class="topbar-inner"><div class="brand"><h1><a class="site-title" href="{home}">{esc(title)}</a></h1></div></div></header>
+<header class="topbar"><div class="topbar-inner"><div class="brand">{logo}<h1><a class="site-title" href="{home}">{esc(title)}</a></h1></div></div></header>
 {mobile_nav(nav)}<section class="main-text">{section}</section>
 <div class="{layout}">{sidebar}<main class="content">{crumbs}{content}{options}</main></div>
 <footer>{esc(title)}</footer>
@@ -426,13 +463,15 @@ def new_page(root, page, title, lead, heading, content, nav, crumbs, options, th
     dest.write_text(rendered, encoding="utf-8")
 
 
-def create_new(source, root, theme, title, description, report):
+def create_new(source, root, theme, title, description, report, logo, favicon):
     if not title.strip():
         raise ValueError("Введи название сайта.")
     pics = photo_files(source)
     if not pics:
         raise ValueError("В выбранной папке нет фотографий JPEG, PNG или WebP.")
     reserved = {"photos", "thumbs", ASSET_DIR, "index.html"}
+    install_assets(root, include_js=True)
+    branding = install_branding(root, logo, favicon) if logo or favicon else {}
     albums = {}
     report("photos", 0, len(pics))
     for done, src in enumerate(pics, 1):
@@ -475,10 +514,9 @@ def create_new(source, root, theme, title, description, report):
                 grid = '<div class="gallery">' + links + "</div>"
             section_cards = cards(page,children.get(folder,[]),names,covers) if page == pages[0] else ""
             new_page(root,page,title.strip(),intro,folder.name if folder != PurePosixPath(".") else "",
-                     section_cards + grid,nav_list(page,children,names),breadcrumb(page,names),nav_pages(page,pages),theme)
+                     section_cards + grid,nav_list(page,children,names),breadcrumb(page,names),nav_pages(page,pages),theme,branding)
             count += 1
             report("pages", count, page_count, page.as_posix())
-    install_assets(root, include_js=True)
     return count
 
 
@@ -497,7 +535,7 @@ class BuildProgress:
 
 
 def build(mode, source, target, theme="slate", title="", description="", *,
-          on_progress=None, is_cancelled=None):
+          on_progress=None, is_cancelled=None, logo=None, favicon=None):
     if theme not in THEMES or mode not in {"new", "restyle"}:
         raise ValueError("Выбери режим и одну из двух тем.")
 
@@ -514,7 +552,7 @@ def build(mode, source, target, theme="slate", title="", description="", *,
         stage = Path(temp) / "site"
         stage.mkdir()
         count = (restyle(source, stage, theme, report, copy_summary) if mode == "restyle" else
-                 create_new(source, stage, theme, title, description, report))
+                 create_new(source, stage, theme, title, description, report, logo, favicon))
         if target.exists():
             raise ValueError("Папка результата появилась во время сборки. Файлы не заменены.")
         report("finish")
